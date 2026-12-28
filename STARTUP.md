@@ -92,6 +92,8 @@ lease（state=ready ∧ pid 活 ∧ GET /api/health 200）→ lease.actualPort
 
 ### 一键启动（推荐，2026-09-20 起；2026-11-20 起默认 detached）
 
+> **前置工具链要求**：Python **>= 3.13**、Node.js **>= 24.11.1**（`cherry-studio-v1.9/package.json` engines）、pnpm **>= 10.27.0**（`packageManager` 锁定 `pnpm@10.27.0`）。macOS 一键脚本 `启动Eureka座签活测.sh` 会检查这些版本并在缺失时自动安装。
+
 ```powershell
 # 默认：detached 启动——父进程在就绪后打印摘要并返回（agent 命令不会长期占用）
 # 日志：test_reports/start_dev_<tag>.log + test_reports/instances/<tag>/detached_child.{out,err}.log

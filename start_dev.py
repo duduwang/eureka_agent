@@ -96,8 +96,13 @@ except ImportError:  # pragma: no cover —— 仅 root 在 sys.path（脚本直
         sys.path.insert(0, _ADAPTER_DIR)
     import guardian_config  # noqa: E402,F811
 
-NODE = r'C:\Users\jopsa\AppData\Local\Programs\nodejs\node.exe'
-NPMCLI = r'C:\Users\jopsa\AppData\Local\Programs\nodejs\node_modules\npm\bin\npm-cli.js'
+# 系统 node（跨平台）：优先 EUREKA_NODE 显式覆盖，其次 PATH 上的 node（shutil.which），
+# 不再硬编码 Windows 用户目录路径（macOS/Linux 直接调用系统 node）。
+NODE = ((os.environ.get('EUREKA_NODE') or '').strip()
+        or shutil.which('node')
+        or ('node.exe' if os.name == 'nt' else 'node'))
+NPMCLI = (shutil.which('npm-cli.js') or shutil.which('npm')
+          or ('npm.cmd' if os.name == 'nt' else 'npm'))
 
 # F701（2026-11-17，变更档 20261117_模块0_start_dev默认新核与旧核参数.md）：
 # 默认核后端 = prokaryon（新核，`modules/模块i_EurekaProkaryon/session/server.py`，
@@ -1026,7 +1031,28 @@ def port_listening(port, timeout_s=0.3):
 
 
 def port_owner(port):
-    """返回监听该端口的 PID，无则 None（单次 netstat，CREATE_NO_WINDOW——仅清场冷路径用）。"""
+    """返回监听该端口的 PID，无则 None（Windows: netstat -ano；POSIX: psutil / lsof）。"""
+    if os.name != 'nt':
+        try:
+            import psutil
+            for conn in psutil.net_connections(kind='inet'):
+                if (conn.status == psutil.CONN_LISTEN and conn.laddr
+                        and conn.laddr.port == int(port) and conn.pid):
+                    return int(conn.pid)
+        except Exception:  # noqa: BLE001 —— psutil 缺席/权限不足 → 走 lsof
+            pass
+        try:
+            out = subprocess.run(
+                ['lsof', '-nP', f'-iTCP:{int(port)}', '-sTCP:LISTEN', '-t'],
+                capture_output=True, text=True,
+                encoding='utf-8', errors='replace').stdout
+            for line in out.splitlines():
+                line = line.strip()
+                if line.isdigit():
+                    return int(line)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
     # 20261004_模块0_start_dev编码兼容修复：显式 encoding + errors —— agent / 自动化终端会注入
     # PYTHONUTF8=1，此时 text=True 按 utf-8 解码中文版 Windows 的 GBK netstat 输出会抛
     # UnicodeDecodeError（见 .trae/documents/20261004_模块0_start_dev编码兼容修复.md）。
@@ -2239,6 +2265,11 @@ def check_provider_preflight(args):
         return {'status': 'failed', 'provider': None,
                 'error': str(exc), 'reason': 'provider_absent'}
     except ProviderConfigError as exc:
+        # [本地修改 · 绕过 apiKey/provider 配置检查] 显式 --allow-no-provider 时，配置缺失/
+        # 条目不存在/无法解析也按「无凭据但放行」处理（仅 UI 诊断，不注入/不伪造模型可用）。
+        if allow_no_provider:
+            return {'status': 'absent_by_opt_in', 'provider': None,
+                    'error': str(exc), 'reason': None}
         return {'status': 'failed', 'provider': None,
                 'error': str(exc), 'reason': 'provider_config_invalid'}
 
@@ -3273,7 +3304,7 @@ APP_LOG_MODULE_TOP_TAG = '[bb-probe] module-top'
 
 
 def app_log_dirs(env=None):
-    """本实例可能落 app 日志的目录（去重；override > dev-userData > 两个默认 appData）。"""
+    """本实例可能落 app 日志的目录（去重；override > dev-userData > 平台默认 userData/logs）。"""
     env = os.environ if env is None else env
     dirs = []
     override = (env.get('EUREKA_APP_LOG_DIR') or '').strip()
@@ -3282,10 +3313,16 @@ def app_log_dirs(env=None):
     dev_user_data = (env.get('EUREKA_DEV_USER_DATA') or '').strip()
     if dev_user_data:
         dirs.append(os.path.join(dev_user_data, 'logs'))
-    appdata = (env.get('APPDATA') or '').strip()
-    if appdata:
-        dirs.append(os.path.join(appdata, 'EurekaAgent', 'logs'))
-        dirs.append(os.path.join(appdata, 'EurekaAgentDev', 'logs'))
+    # Electron 默认 userData 根：Windows %APPDATA% / macOS ~/Library/Application Support / Linux ~/.config
+    if os.name == 'nt':
+        base = (env.get('APPDATA') or '').strip()
+    elif sys.platform == 'darwin':
+        base = os.path.join(os.path.expanduser('~'), 'Library', 'Application Support')
+    else:
+        base = os.path.join(os.path.expanduser('~'), '.config')
+    if base:
+        dirs.append(os.path.join(base, 'EurekaAgent', 'logs'))
+        dirs.append(os.path.join(base, 'EurekaAgentDev', 'logs'))
     out = []
     for path in dirs:
         norm = os.path.normcase(os.path.normpath(path))

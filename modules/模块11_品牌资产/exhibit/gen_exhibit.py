@@ -46,8 +46,27 @@ RULE = (233, 225, 214)
 MUTE = (154, 143, 132)
 QR_INK = (20, 18, 16)
 
-BOLD = r"C:\Windows\Fonts\msyhbd.ttc"
-REG = r"C:\Windows\Fonts\msyh.ttc"
+def _first_existing(paths):
+    for p in paths:
+        if os.path.exists(p):
+            return p
+    return paths[0]
+
+
+BOLD = _first_existing([
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+])
+REG = _first_existing([
+    r"C:\Windows\Fonts\msyh.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+])
 INTER_BOLD = os.path.join(BRAND, "fonts", "Inter-Bold.ttf")
 INTER_LIGHT = os.path.join(BRAND, "fonts", "Inter-Light.ttf")
 

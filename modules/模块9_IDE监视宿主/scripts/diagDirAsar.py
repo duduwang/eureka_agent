@@ -11,7 +11,14 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODULE9 = os.path.dirname(HERE)
 REPO_ROOT = os.path.dirname(os.path.dirname(MODULE9))
-ELECTRON = os.path.join(REPO_ROOT, 'cherry-studio-v1.9', 'node_modules', 'electron', 'dist', 'electron.exe')
+def _electron_bin():
+    dist = os.path.join(REPO_ROOT, 'cherry-studio-v1.9', 'node_modules', 'electron', 'dist')
+    if sys.platform == 'darwin':
+        return os.path.join(dist, 'Electron.app', 'Contents', 'MacOS', 'Electron')
+    return os.path.join(dist, 'electron.exe' if os.name == 'nt' else 'electron')
+
+
+ELECTRON = _electron_bin()
 PROBE_MAIN = os.path.join(HERE, 'electron', 'probeMain.cjs')
 TREE = os.path.join(REPO_ROOT, 'modules', '模块9_IDE监视宿主', 'tests', 'fixtures', 'f7_stress_asar', 'trees', 'poison_dironly')
 LOG = os.path.join(REPO_ROOT, 'evidence', 'tasks', 'f7_stress_20260912', 'asar', 'red_dironly_electron.log')
