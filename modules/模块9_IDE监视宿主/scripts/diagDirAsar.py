@@ -51,7 +51,14 @@ with open(LOG, 'w', encoding='utf-8') as tee:
         if proc.poll() is not None and not line:
             break
         if time.time() - t0 > 60:
-            subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], capture_output=True, creationflags=(0x08000000 if os.name == "nt" else 0))
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], capture_output=True, creationflags=0x08000000)
+            else:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
             break
 code = proc.wait()
 print(f'[DIAG] exit={code} log={LOG}', flush=True)

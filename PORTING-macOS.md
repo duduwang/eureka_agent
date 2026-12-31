@@ -27,7 +27,7 @@ cd cherry-studio-v1.9 && pnpm build
 
 - 预期结果：前 7 步能走通；`pnpm build` 之后若去出包（`pnpm pack:mac:arm64`，或 `pnpm build:mac:arm64`），会在 `before-pack` 的 `stageRuntimeBundle` 被 fail-loud 拦住——这是设计如此（`scripts/platforms/darwin.js` 仍是 `supported:false`，不产半包），照 §4(b) 处理。
 - **Node 口径**：`cherry-studio-v1.9/.node-version` = `24.11.1`（已知可行版本：cherry CI 用它、`package.json:10` engines 声明 `>=24.11.1`、Windows 打包机随包 node 也是 v24.11.1）；`>=24.11.1` 是声明下限，更高版本属未验证区（不是已知不可行）。⚠️ Node ≥25 已移除内置 corepack，别再依赖 `corepack enable`；用 `npm i -g pnpm@10.27.0`（`cherry-studio-v1.9/package.json:530` 锁定 `pnpm@10.27.0`）。electron 版本 `41.2.1`（`cherry-studio-v1.9/package.json:319`）。
-- **Python 口径**：三种 Python 别混——① 系统 `python3`（Xcode CLT 自带，通常 3.9.x）只用于跑本仓脚本（`start_dev.py` 等），本仓未钉 Python 版本，任意 3.x 可用；② 随包 Python 运行时（3.13，由你的 `stage(api)` 从 python-build-standalone 解到 `resources/runtime/python/`，运行期 `python/bin/python3`）——它必须是 3.13，因为随包 `yaml` / `pydantic_core` 轮子是 cp313；③ 本机 CPython 3.13（仅构建 模块14 native 扩展时需要，可选；纯 Python fallback 是默认路径）。
+- **Python 口径**：三种 Python 别混——① 系统 `python3`（Xcode CLT 自带，通常 3.9.x）只用于跑本仓脚本（`start_dev.py` 等），本仓未钉 Python 版本，任意 3.x 可用（一键脚本优先选 3.13+，找不到时回退到任意 `python3`；CI 语法门按 3.13 编译）；② 随包 Python 运行时（3.13，由你的 `stage(api)` 从 python-build-standalone 解到 `resources/runtime/python/`，运行期 `python/bin/python3`）——它必须是 3.13，因为随包 `yaml` / `pydantic_core` 轮子是 cp313；③ 本机 CPython 3.13（仅构建 模块14 native 扩展时需要，可选；纯 Python fallback 是默认路径）。
 
 ## 1. 当前状态（2026-12 断面）
 
@@ -94,7 +94,7 @@ cd cherry-studio-v1.9 && pnpm build
 
 # 4) dev 冒烟（可选；默认起 Prokaryon 核，端口 23336，健康 GET /healthz 200）
 #    注意：start_dev.py 目前仍是 Windows 语义（见 §4(d)），macOS 上未必起得来
-cd .. && python3.13 start_dev.py
+cd .. && python3 start_dev.py
 curl -s -m 3 http://127.0.0.1:23336/healthz
 
 # 4b) 改 platforms/darwin.js 后必跑（平台契约自检 + 平台口径预检）

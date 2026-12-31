@@ -224,7 +224,7 @@ anyaforger 处理单点「呆住」不连坐全群；CUI 以 Hawkes 自回归 + 
 
 **从源码启动（开发）**：
 
-工具链要求：**Python >= 3.13**、**Node.js >= 24.11.1**、**pnpm 10.27.0**（若构建 TUI 另需 Rust/cargo）。macOS 可直接运行 `./启动Eureka座签活测.sh`（内置版本检查，缺失时自动下载安装）。
+工具链要求：**Python 3.x**（推荐 3.13+；随包运行时固定 3.13）、**Node.js >= 24.11.1**、**pnpm 10.27.0**（若构建 TUI 另需 Rust/cargo）。macOS 可直接运行 `./启动Eureka座签活测.sh`（内置版本检查；默认只提示缺失项，加 `--auto-install` 才自动安装）。
 
 ```powershell
 # 在仓库根目录 · from the repository root
@@ -233,7 +233,7 @@ python start_dev.py
 
 默认自起 / 复用 Eureka Prokaryon 核（端口 23336，健康检查 `GET /healthz`）。legacy 核（`opencode serve`）仅在显式 `--kernel-backend opencode` / `--legacy-kernel` 时启用。启动、重启、端口与日志验证的最短路径见 [STARTUP.md](./STARTUP.md)。
 
-*Toolchain requirements: **Python >= 3.13**, **Node.js >= 24.11.1**, **pnpm 10.27.0** (building the TUI additionally needs Rust/cargo). On macOS you can run `./启动Eureka座签活测.sh`, which checks these versions and auto-installs missing tools.*
+*Toolchain requirements: **Python 3.x** (3.13+ recommended; the bundled runtime is pinned to 3.13), **Node.js >= 24.11.1**, **pnpm 10.27.0** (building the TUI additionally needs Rust/cargo). On macOS you can run `./启动Eureka座签活测.sh`, which checks these versions; pass `--auto-install` to let it install missing tools.*
 
 *By default this starts or reuses the Eureka Prokaryon kernel (port 23336, health check `GET /healthz`). The legacy kernel (`opencode serve`) is used only with explicit `--kernel-backend opencode` / `--legacy-kernel`. See STARTUP.md for the shortest path for start, restart, ports and log verification.*
 

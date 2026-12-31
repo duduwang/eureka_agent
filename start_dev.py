@@ -101,8 +101,6 @@ except ImportError:  # pragma: no cover —— 仅 root 在 sys.path（脚本直
 NODE = ((os.environ.get('EUREKA_NODE') or '').strip()
         or shutil.which('node')
         or ('node.exe' if os.name == 'nt' else 'node'))
-NPMCLI = (shutil.which('npm-cli.js') or shutil.which('npm')
-          or ('npm.cmd' if os.name == 'nt' else 'npm'))
 
 # F701（2026-11-17，变更档 20261117_模块0_start_dev默认新核与旧核参数.md）：
 # 默认核后端 = prokaryon（新核，`modules/模块i_EurekaProkaryon/session/server.py`，
@@ -1088,8 +1086,7 @@ def kill_port_tree(port, allowed_pids=None):
             f'——拒绝 taskkill（外部/他实例进程）', 'WARN')
         return {'killed': False, 'reason': 'external_owner', 'port': port, 'owner': pid}
     log(f'清场：端口 {port} 被本实例已核验 PID {pid} 占用，整树终止')
-    subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
-                   capture_output=True, creationflags=_NO_WINDOW)
+    _kill_pid(pid, tree=True)
     return {'killed': True, 'reason': 'self_owned', 'port': port, 'owner': pid}
 
 
@@ -1584,6 +1581,107 @@ def _pid_alive(pid):
         return True
     except OSError:
         return False
+
+
+def _descendant_pids_fallback(root_pid):
+    """POSIX 无 psutil 时的子进程收集：`ps -axww -o pid=,ppid=` 建树后 BFS。"""
+    try:
+        cp = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid='],
+                            capture_output=True, text=True, timeout=5)
+    except Exception:  # noqa: BLE001 —— ps 不可用 → 仅根 PID 自身
+        return []
+    children = {}
+    for line in (cp.stdout or '').splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            p = int(parts[0])
+            pp = int(parts[1])
+        except ValueError:
+            continue
+        children.setdefault(pp, []).append(p)
+    out = []
+    seen = {int(root_pid)}
+    stack = [int(root_pid)]
+    while stack:
+        cur = stack.pop()
+        for child in children.get(cur, []):
+            if child not in seen:
+                seen.add(child)
+                out.append(child)
+                stack.append(child)
+    return out
+
+
+def _kill_pid(pid, *, tree=False, grace_s=3.0):
+    """跨平台精确终止指定 PID（禁按名/按端口模糊杀）。
+
+    Windows：`taskkill /PID <pid> /F`（tree=True 追加 `/T`）。
+    POSIX：`psutil`（缺席回退 `ps` 建树）收集递归子进程 → `SIGTERM` → 有界等待
+    grace_s → 仍存活者 `SIGKILL`。
+    返回 True 表示已发出终止动作（调用方自行用 `_pid_alive` 核验是否已消失）。
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == 'nt':
+        cmd = ['taskkill', '/PID', str(pid), '/F'] + (['/T'] if tree else [])
+        try:
+            subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
+        except OSError as exc:
+            log(f'清理：终止 PID {pid} 失败：{exc}', 'WARN')
+            return False
+        return True
+    pids = [pid]
+    if tree:
+        children = None
+        try:
+            import psutil
+            try:
+                children = [int(c.pid) for c in psutil.Process(pid).children(recursive=True)]
+            except Exception:  # noqa: BLE001 —— 已退出/权限不足 → 再试 ps 回退
+                children = None
+        except Exception:  # noqa: BLE001 —— psutil 缺席
+            children = None
+        if children is None:
+            children = _descendant_pids_fallback(pid)
+        seen = {pid}
+        for cpid in children:
+            if cpid not in seen:
+                seen.add(cpid)
+                pids.append(cpid)
+
+    def _gone(target):
+        if not _pid_alive(target):
+            return True
+        try:
+            import psutil
+            return psutil.Process(target).status() == psutil.STATUS_ZOMBIE
+        except Exception:  # noqa: BLE001 —— 不可判定 → 以 _pid_alive 为准
+            return not _pid_alive(target)
+
+    # 子树先于父发 SIGTERM（子进程先退，避免父先死使其被 init 收编成孤儿；仍在 pids 中覆盖）
+    for target in reversed(pids):
+        try:
+            os.kill(target, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + max(0.0, float(grace_s))
+    while time.time() < deadline:
+        if not any(not _gone(p) for p in pids):
+            return True
+        time.sleep(0.1)
+    for target in pids:
+        if not _gone(target):
+            try:
+                os.kill(target, signal.SIGKILL)
+            except OSError:
+                pass
+    return True
 
 
 def _read_kernel_lease():
@@ -2265,11 +2363,6 @@ def check_provider_preflight(args):
         return {'status': 'failed', 'provider': None,
                 'error': str(exc), 'reason': 'provider_absent'}
     except ProviderConfigError as exc:
-        # [本地修改 · 绕过 apiKey/provider 配置检查] 显式 --allow-no-provider 时，配置缺失/
-        # 条目不存在/无法解析也按「无凭据但放行」处理（仅 UI 诊断，不注入/不伪造模型可用）。
-        if allow_no_provider:
-            return {'status': 'absent_by_opt_in', 'provider': None,
-                    'error': str(exc), 'reason': None}
         return {'status': 'failed', 'provider': None,
                 'error': str(exc), 'reason': 'provider_config_invalid'}
 
@@ -2380,8 +2473,7 @@ def write_prokaryon_sidecar(path, payload):
 
 def _kill_pid_tree(pid):
     """仅按**指定 PID 树**精确清理（禁按名/按端口模糊杀）。"""
-    subprocess.run(['taskkill', '/PID', str(int(pid)), '/T', '/F'],
-                   capture_output=True, creationflags=_NO_WINDOW)
+    _kill_pid(pid, tree=True)
 
 
 def _spawn_prokaryon_server(env, port, truth_db, log_path):
@@ -3316,10 +3408,12 @@ def app_log_dirs(env=None):
     # Electron 默认 userData 根：Windows %APPDATA% / macOS ~/Library/Application Support / Linux ~/.config
     if os.name == 'nt':
         base = (env.get('APPDATA') or '').strip()
-    elif sys.platform == 'darwin':
-        base = os.path.join(os.path.expanduser('~'), 'Library', 'Application Support')
     else:
-        base = os.path.join(os.path.expanduser('~'), '.config')
+        home = (env.get('HOME') or '').strip() or os.path.expanduser('~')
+        if sys.platform == 'darwin':
+            base = os.path.join(home, 'Library', 'Application Support')
+        else:
+            base = os.path.join(home, '.config')
     if base:
         dirs.append(os.path.join(base, 'EurekaAgent', 'logs'))
         dirs.append(os.path.join(base, 'EurekaAgentDev', 'logs'))
@@ -3679,11 +3773,12 @@ def _terminate_pid_tree(pid, label):
     """按指定 PID 树精确终止（禁按名/按端口模糊杀）。"""
     if pid is None or not _pid_alive(pid):
         return False
-    log(f'清理：终止{label} PID {pid} 树（taskkill /PID … /T /F）')
+    log(f'清理：终止{label} PID {pid} 树（Windows: taskkill /PID … /T /F；POSIX: SIGTERM→SIGKILL）')
     try:
-        subprocess.run(['taskkill', '/PID', str(int(pid)), '/T', '/F'],
-                       capture_output=True, creationflags=_NO_WINDOW)
-    except OSError as exc:
+        if not _kill_pid(pid, tree=True):
+            log(f'清理：终止{label} PID {pid} 失败', 'WARN')
+            return False
+    except Exception as exc:  # noqa: BLE001
         log(f'清理：终止{label} PID {pid} 失败：{exc}', 'WARN')
         return False
     return True
@@ -5309,15 +5404,20 @@ def _stop_instance(tag, state, exclude_pids=None):
             log(f'清理：终止{label} PID {pid_int} 子树（--exclude-pid 生效，逐 PID 精确）')
             for target in (int(t) for t in tree if int(t) not in excluded_closure):
                 try:
-                    subprocess.run(['taskkill', '/PID', str(target), '/F'],
-                                   capture_output=True, creationflags=_NO_WINDOW)
-                except OSError as exc:
+                    if not _kill_pid(target, tree=False):
+                        log(f'清理：终止 PID {target} 失败', 'WARN')
+                except Exception as exc:  # noqa: BLE001
                     log(f'清理：终止 PID {target} 失败：{exc}', 'WARN')
         else:
             _terminate_pid_tree(pid, label)
-    deadline = time.time() + 30.0
+    # 等待端口释放（有界 10s，与 Electron 退出 runner 15s 超时对齐）；
+    # 被终止 PID 已全部消失即提前结束，避免被未释放端口拖满等待。
+    watched = sorted({int(p) for _, p in pids if p is not None})
+    deadline = time.time() + 10.0
     while time.time() < deadline:
         if not any(port_listening(p) for p in ports):
+            break
+        if watched and not any(_pid_alive(p) for p in watched):
             break
         time.sleep(0.5)
     released = not any(port_listening(p) for p in ports)

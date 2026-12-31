@@ -95,8 +95,15 @@ def run_tree(tree, extra):
             if proc.poll() is not None and not line:
                 break
             if time.time() - t0 > timeout:
-                print(f'[B6-ORCH][ERROR] tree={tree} 超 {timeout}s，taskkill /T /F', flush=True)
-                subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], capture_output=True, creationflags=(0x08000000 if os.name == "nt" else 0))
+                print(f'[B6-ORCH][ERROR] tree={tree} 超 {timeout}s，终止进程树', flush=True)
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], capture_output=True, creationflags=0x08000000)
+                else:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except Exception:
+                        proc.kill()
                 break
     code = proc.wait()
     if probe_out != out_jsonl and os.path.exists(probe_out):  # 树外产物回拷证据目录

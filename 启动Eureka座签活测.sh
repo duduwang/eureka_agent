@@ -2,11 +2,12 @@
 # macOS 版：Eureka Agent 座签活测一键启动（对应 启动Eureka座签活测.bat）
 # 薄封装 start_dev.py：新核 23336 / 桥 8770 / Cherry 5173 / HSG 8779
 # 用法：
-#   ./启动Eureka座签活测.sh          = 启动整套
-#   ./启动Eureka座签活测.sh --check  = 仅前置检查
-#   ./启动Eureka座签活测.sh --status = 只读查看本实例状态
-#   ./启动Eureka座签活测.sh --stop   = 精确停止本实例（不杀共享核）
-#   ./启动Eureka座签活测.sh --no-pause = 启动后不等待按键（自动化验证用）
+#   ./启动Eureka座签活测.sh                  = 启动整套（缺失依赖时只提示，不自动安装）
+#   ./启动Eureka座签活测.sh --auto-install   = 缺失工具/依赖时显式允许自动安装（Homebrew / pnpm install）
+#   ./启动Eureka座签活测.sh --check          = 仅前置检查（只读，不安装）
+#   ./启动Eureka座签活测.sh --status         = 只读查看本实例状态
+#   ./启动Eureka座签活测.sh --stop           = 精确停止本实例（不杀共享核）
+#   ./启动Eureka座签活测.sh --no-pause       = 启动后不等待按键（自动化验证用）
 set -u
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -32,12 +33,21 @@ export EUREKA_PREWARM="${EUREKA_PREWARM:-}"
 
 MODE=start
 NOPAUSE=0
-case "${1:-}" in
-  --check)    MODE=check ;;
-  --status)   MODE=status ;;
-  --stop)     MODE=stop ;;
-  --no-pause) NOPAUSE=1 ;;
-esac
+AUTO_INSTALL=0
+for a in "$@"; do
+  case "$a" in
+    --check)        MODE=check ;;
+    --status)       MODE=status ;;
+    --stop)         MODE=stop ;;
+    --no-pause)     NOPAUSE=1 ;;
+    --auto-install) AUTO_INSTALL=1 ;;
+    *)              echo "[WARN] 忽略未知参数: $a" >&2 ;;
+  esac
+done
+# 只读模式永不安装任何东西
+if [ "$MODE" != "start" ]; then
+  AUTO_INSTALL=0
+fi
 
 echo "============================================================"
 echo "   Eureka Agent  -  座签活测 一键启动"
@@ -54,12 +64,13 @@ pause_any() {
 }
 
 fail_pause() {
+  local code="${1:-1}"
   echo
   pause_any
-  exit 0
+  exit "$code"
 }
 
-# ---------- Homebrew 查找 / 自动安装 ----------
+# ---------- Homebrew 查找 / 自动安装（仅 --auto-install 时安装） ----------
 BREW=""
 
 load_brew() {
@@ -79,6 +90,10 @@ ensure_brew() {
     eval "$("$BREW" shellenv 2>/dev/null)" 2>/dev/null || true
     return 0
   fi
+  if [ "$AUTO_INSTALL" != "1" ]; then
+    echo "[失败] 未找到 Homebrew（自动安装未启用；如确需安装可加 --auto-install）。" >&2
+    return 1
+  fi
   echo "[安装] 未找到 Homebrew，正在自动下载安装（可能需要输入管理员密码）..." >&2
   if ! command -v curl >/dev/null 2>&1; then
     echo "[失败] 系统缺少 curl，无法下载 Homebrew。" >&2
@@ -89,13 +104,13 @@ ensure_brew() {
   eval "$("$BREW" shellenv 2>/dev/null)" 2>/dev/null || true
 }
 
-# ---------- Python 查找 / 自动安装（要求 >=3.13） ----------
+# ---------- Python 查找 / 自动安装（任意 Python 3；优先 3.13） ----------
 python_usable() {
-  [ -n "${1:-}" ] && [ -x "$1" ] && "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 13) else 1)' >/dev/null 2>&1
+  [ -n "${1:-}" ] && [ -x "$1" ] && "$1" -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1
 }
 
 PYTHON=""
-ensure_python() {
+find_python_quiet() {
   local c
   for c in "${EUREKA_PYTHON:-}" /opt/homebrew/bin/python3.13 /usr/local/bin/python3.13 /opt/homebrew/bin/python3 /usr/local/bin/python3 "$HOME/miniconda3/bin/python3" /opt/miniconda3/bin/python3; do
     if python_usable "$c"; then PYTHON="$c"; return 0; fi
@@ -103,14 +118,21 @@ ensure_python() {
   if c="$(command -v python3 2>/dev/null || true)" && [ -n "$c" ]; then
     if python_usable "$c"; then PYTHON="$c"; return 0; fi
   fi
+  return 1
+}
 
-  echo "[安装] 未找到可用的 Python 3.13+，正在自动下载安装 python@3.13（Homebrew）..." >&2
+ensure_python() {
+  if find_python_quiet; then return 0; fi
+  if [ "$AUTO_INSTALL" != "1" ]; then
+    echo "[失败] 未找到可用的 Python 3。" >&2
+    echo "       请先安装 Python 3（例如：brew install python@3.13），或加 --auto-install 由脚本自动安装。" >&2
+    return 1
+  fi
+  echo "[安装] 未找到可用的 Python 3，正在自动下载安装 python@3.13（Homebrew）..." >&2
   ensure_brew || return 1
   "$BREW" install python@3.13 >&2 || return 1
   eval "$("$BREW" shellenv 2>/dev/null)" 2>/dev/null || true
-  for c in /opt/homebrew/bin/python3.13 /usr/local/bin/python3.13 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
-    if python_usable "$c"; then PYTHON="$c"; return 0; fi
-  done
+  if find_python_quiet; then return 0; fi
   return 1
 }
 
@@ -124,7 +146,7 @@ node_version_ok() {
 }
 
 NODE=""
-ensure_node() {
+find_node_quiet() {
   local c
   for c in "${EUREKA_NODE:-}" /opt/homebrew/bin/node /usr/local/bin/node; do
     if node_usable "$c" && node_version_ok "$c"; then NODE="$c"; return 0; fi
@@ -132,7 +154,17 @@ ensure_node() {
   if c="$(command -v node 2>/dev/null || true)" && [ -n "$c" ]; then
     if node_usable "$c" && node_version_ok "$c"; then NODE="$c"; return 0; fi
   fi
+  return 1
+}
 
+ensure_node() {
+  if find_node_quiet; then return 0; fi
+  local c
+  if [ "$AUTO_INSTALL" != "1" ]; then
+    echo "[失败] 未找到可用的 Node.js（需要 >=24.11.1）。" >&2
+    echo "       请先安装/升级 Node.js（例如：brew install node），或加 --auto-install 由脚本自动安装。" >&2
+    return 1
+  fi
   if c="$(command -v node 2>/dev/null || true)" && [ -n "$c" ] && node_usable "$c"; then
     echo "[安装] Node.js 版本过低（当前 $("$c" --version)，需要 >=24.11.1），正在通过 Homebrew 升级..." >&2
     ensure_brew || return 1
@@ -143,9 +175,7 @@ ensure_node() {
     "$BREW" install node >&2 || return 1
   fi
   eval "$("$BREW" shellenv 2>/dev/null)" 2>/dev/null || true
-  for c in /opt/homebrew/bin/node /usr/local/bin/node; do
-    if node_usable "$c" && node_version_ok "$c"; then NODE="$c"; return 0; fi
-  done
+  if find_node_quiet; then return 0; fi
   return 1
 }
 
@@ -158,11 +188,21 @@ pnpm_version_ok() {
 }
 
 PNPM=""
-ensure_pnpm() {
+find_pnpm_quiet() {
   local c
   for c in "${EUREKA_PNPM:-}" "$(command -v pnpm 2>/dev/null || true)"; do
     if [ -n "$c" ] && [ -x "$c" ] && pnpm_version_ok "$c"; then PNPM="$c"; return 0; fi
   done
+  return 1
+}
+
+ensure_pnpm() {
+  if find_pnpm_quiet; then return 0; fi
+  if [ "$AUTO_INSTALL" != "1" ]; then
+    echo "[失败] 未找到可用的 pnpm（需要 >=10.27.0）。" >&2
+    echo "       请手动安装（例如：npm install -g pnpm@10.27.0），或加 --auto-install 由脚本自动安装。" >&2
+    return 1
+  fi
   echo "[安装] 未找到可用的 pnpm（需要 >=10.27.0），正在自动下载安装 pnpm@10.27.0..." >&2
   if command -v corepack >/dev/null 2>&1; then
     corepack enable >/dev/null 2>&1 || true
@@ -179,39 +219,59 @@ ensure_pnpm() {
   return 1
 }
 
-# ---------- 前置检查（缺失软件自动下载安装） ----------
+# ---------- 只读模式（status / stop）：先分派，不做前置检查、不安装任何东西 ----------
+if [ "$MODE" = "status" ] || [ "$MODE" = "stop" ]; then
+  if ! find_python_quiet; then
+    echo "[失败] 未找到可用的 Python 3（--status / --stop 也需要 Python 3）。"
+    fail_pause 1
+  fi
+  if [ "$MODE" = "status" ]; then
+    "$PYTHON" "$ROOT/start_dev.py" --status
+    exit $?
+  fi
+  "$PYTHON" "$ROOT/start_dev.py" --stop
+  exit $?
+fi
+
+# ---------- 前置检查（缺失时：默认只提示；--auto-install 才自动安装） ----------
 if ! ensure_python; then
-  echo "[失败] 未找到可用的 Python 3.13+，且自动安装失败。请先安装 Python 3.13 并确认 python3.13 已加入 PATH。"
-  fail_pause
+  echo "[失败] 未找到可用的 Python 3。请先安装 Python 3 并确认 python3 已加入 PATH。"
+  fail_pause 1
 fi
 echo "[检查] Python: $PYTHON ($("$PYTHON" --version 2>&1))"
 
 if ! ensure_node; then
-  echo "[失败] 未找到可用的 Node.js（需要 >=24.11.1），且自动安装失败。请先安装并确认 node 已加入 PATH。"
-  fail_pause
+  echo "[失败] 未找到可用的 Node.js（需要 >=24.11.1）。请先安装并确认 node 已加入 PATH。"
+  fail_pause 1
 fi
 echo "[检查] Node.js: $NODE ($("$NODE" --version))"
 
 if [ ! -f "$ROOT/start_dev.py" ]; then
   echo "[失败] 未找到 start_dev.py，请确认本脚本位于工程根目录。"
-  fail_pause
+  fail_pause 1
 fi
 
 CHERRY_DIR="$ROOT/cherry-studio-v1.9"
 if [ ! -f "$CHERRY_DIR/node_modules/electron-vite/bin/electron-vite.js" ]; then
+  if [ "$AUTO_INSTALL" != "1" ]; then
+    echo "[失败] Cherry 依赖未安装（缺少 $CHERRY_DIR/node_modules/electron-vite）。"
+    echo "       请手动执行：cd \"$CHERRY_DIR\" && pnpm install"
+    echo "       或加 --auto-install 让脚本自动安装（需要 pnpm >=10.27.0，首次耗时较长）。"
+    fail_pause 1
+  fi
   echo "[安装] Cherry 依赖未安装，正在自动执行 pnpm install（首次耗时较长）..."
   if ! ensure_pnpm; then
     echo "[失败] pnpm 不可用（需要 >=10.27.0）且自动安装失败，无法安装 Cherry 依赖。"
-    fail_pause
+    fail_pause 1
   fi
   if ! (cd "$CHERRY_DIR" && "$PNPM" install); then
     echo "[失败] Cherry 依赖安装失败，请检查网络后重试。"
-    fail_pause
+    fail_pause 1
   fi
 fi
 if [ ! -f "$CHERRY_DIR/node_modules/electron-vite/bin/electron-vite.js" ]; then
   echo "[失败] Cherry 依赖仍缺少 electron-vite：$CHERRY_DIR/node_modules 未完整安装。"
-  fail_pause
+  fail_pause 1
 fi
 echo "[检查] Cherry 依赖: 已就绪"
 
@@ -219,7 +279,7 @@ if [ ! -f "$HOME/.config/opencode/opencode.json" ]; then
   echo "[失败] 未找到模型 provider 配置："
   echo "       $HOME/.config/opencode/opencode.json"
   echo "       座签活测需要可用的模型密钥，请先补全该配置。"
-  fail_pause
+  fail_pause 1
 fi
 
 # echo "[前置检查] 检查模型 provider 密钥（只判断是否为空，不读取、不打印密钥）..."
@@ -231,27 +291,15 @@ fi
 #echo "[前置检查] 通过。"
 #echo
 
-# ---------- 诊断模式 ----------
 if [ "$MODE" = "check" ]; then
-  exit 0
-fi
-if [ "$MODE" = "status" ]; then
-  "$PYTHON" "$ROOT/start_dev.py" --status
-  exit 0
-fi
-if [ "$MODE" = "stop" ]; then
-  "$PYTHON" "$ROOT/start_dev.py" --stop
+  echo "[检查] 前置检查通过（只读模式，未修改系统）。"
   exit 0
 fi
 
 # ---------- 正式启动（默认 detached） ----------
 # f43 启动演出窗口（先起 UI，再起 start_dev；UI 只读 runtime 事件）
-ETAG=dev-default
-if [ -n "${EUREKA_INSTANCE_TAG:-}" ]; then
-  ETAG="$EUREKA_INSTANCE_TAG"
-elif [ -n "${EUREKA_SPECTRUM_OFFSET:-}" ] && [ "${EUREKA_SPECTRUM_OFFSET}" != "0" ]; then
-  ETAG="dev-$EUREKA_SPECTRUM_OFFSET"
-fi
+# 固定默认实例：EUREKA_SPECTRUM_OFFSET / EUREKA_INSTANCE_TAG 已在上方清掉，tag 恒为 dev-default。
+ETAG="dev-default"
 EUREKA_RUNTIME_DIR="$ROOT/test_reports/instances/$ETAG/runtime"
 mkdir -p "$EUREKA_RUNTIME_DIR" 2>/dev/null
 export EUREKA_RUNTIME_DIR
@@ -289,7 +337,7 @@ if [ "$RC" -ne 0 ]; then
   echo "     3. Cherry 依赖未安装或损坏"
   echo
   if [ "$NOPAUSE" = "1" ] || [ ! -t 0 ]; then
-    exit 0
+    exit 1
   fi
   while true; do
     read -r -n 1 -p "按 R 精确清理本实例后重启；按 C 关闭本窗口: " ans
@@ -305,6 +353,7 @@ if [ "$RC" -ne 0 ]; then
           echo
           echo "仍然启动失败，请把日志最后一段发给我。"
           pause_any
+          exit 1
         fi
         exit 0
         ;;
