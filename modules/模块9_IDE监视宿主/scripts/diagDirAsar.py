@@ -4,6 +4,7 @@
 """
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -38,8 +39,9 @@ env.pop('ELECTRON_RUN_AS_NODE', None)
 proc = subprocess.Popen(
     [ELECTRON, PROBE_MAIN, '--mode=red', f'--tree={TREE}'],
     cwd=MODULE9, env=env,
-    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace'
-, creationflags=(0x08000000 if os.name == "nt" else 0))
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+    creationflags=(0x08000000 if os.name == "nt" else 0),
+    start_new_session=(os.name != "nt"))
 t0 = time.time()
 with open(LOG, 'w', encoding='utf-8') as tee:
     while True:
@@ -54,11 +56,22 @@ with open(LOG, 'w', encoding='utf-8') as tee:
             if os.name == 'nt':
                 subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], capture_output=True, creationflags=0x08000000)
             else:
-                proc.terminate()
+                # POSIX：start_new_session 建独立进程组 → 整组 SIGTERM → SIGKILL
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    proc.terminate()
                 try:
                     proc.wait(timeout=3)
                 except Exception:
-                    proc.kill()
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=3)
+                    except Exception:
+                        pass
             break
 code = proc.wait()
 print(f'[DIAG] exit={code} log={LOG}', flush=True)

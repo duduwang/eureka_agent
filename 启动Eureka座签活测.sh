@@ -8,6 +8,7 @@
 #   ./启动Eureka座签活测.sh --status         = 只读查看本实例状态
 #   ./启动Eureka座签活测.sh --stop           = 精确停止本实例（不杀共享核）
 #   ./启动Eureka座签活测.sh --no-pause       = 启动后不等待按键（自动化验证用）
+#   ./启动Eureka座签活测.sh --allow-no-provider = 仅 UI 诊断：跳过 provider 检查（透传 start_dev.py）
 set -u
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -34,14 +35,16 @@ export EUREKA_PREWARM="${EUREKA_PREWARM:-}"
 MODE=start
 NOPAUSE=0
 AUTO_INSTALL=0
+ALLOW_NO_PROVIDER=0
 for a in "$@"; do
   case "$a" in
-    --check)        MODE=check ;;
-    --status)       MODE=status ;;
-    --stop)         MODE=stop ;;
-    --no-pause)     NOPAUSE=1 ;;
-    --auto-install) AUTO_INSTALL=1 ;;
-    *)              echo "[WARN] 忽略未知参数: $a" >&2 ;;
+    --check)             MODE=check ;;
+    --status)            MODE=status ;;
+    --stop)              MODE=stop ;;
+    --no-pause)          NOPAUSE=1 ;;
+    --auto-install)      AUTO_INSTALL=1 ;;
+    --allow-no-provider) ALLOW_NO_PROVIDER=1 ;;
+    *)                   echo "[失败] 未知参数: $a" >&2; exit 2 ;;
   esac
 done
 # 只读模式永不安装任何东西
@@ -244,6 +247,7 @@ if ! ensure_node; then
   echo "[失败] 未找到可用的 Node.js（需要 >=24.11.1）。请先安装并确认 node 已加入 PATH。"
   fail_pause 1
 fi
+export EUREKA_NODE="$NODE"
 echo "[检查] Node.js: $NODE ($("$NODE" --version))"
 
 if [ ! -f "$ROOT/start_dev.py" ]; then
@@ -275,7 +279,7 @@ if [ ! -f "$CHERRY_DIR/node_modules/electron-vite/bin/electron-vite.js" ]; then
 fi
 echo "[检查] Cherry 依赖: 已就绪"
 
-if [ ! -f "$HOME/.config/opencode/opencode.json" ]; then
+if [ "$ALLOW_NO_PROVIDER" != "1" ] && [ ! -f "$HOME/.config/opencode/opencode.json" ]; then
   echo "[失败] 未找到模型 provider 配置："
   echo "       $HOME/.config/opencode/opencode.json"
   echo "       座签活测需要可用的模型密钥，请先补全该配置。"
@@ -300,10 +304,13 @@ fi
 # f43 启动演出窗口（先起 UI，再起 start_dev；UI 只读 runtime 事件）
 # 固定默认实例：EUREKA_SPECTRUM_OFFSET / EUREKA_INSTANCE_TAG 已在上方清掉，tag 恒为 dev-default。
 ETAG="dev-default"
-EUREKA_RUNTIME_DIR="$ROOT/test_reports/instances/$ETAG/runtime"
+EUREKA_RUNTIME_DIR="$ROOT/runtime/instances/$ETAG/runtime"
 mkdir -p "$EUREKA_RUNTIME_DIR" 2>/dev/null
 export EUREKA_RUNTIME_DIR
 export EUREKA_RUNTIME_EVENT_DIR="$EUREKA_RUNTIME_DIR"
+
+# --allow-no-provider：start_dev.py 在该参数下完全跳过 provider 配置检查
+# （不读 ~/.config/opencode/opencode.json，不生成/不改写任何配置）。
 
 STARTUP_UI="$ROOT/modules/模块0_核适配层/startup_ui/run.py"
 if [ -f "$STARTUP_UI" ]; then
@@ -320,7 +327,12 @@ echo "       prebuilt：从已构建 out/ 加载预构建壳，不现场转译 r
 echo "       dev/agent 保留 HMR：设 EUREKA_TARGET=full 且 EUREKA_RENDERER=dev。"
 echo "       启动过程中本窗口可能看起来没有反应，属正常现象。"
 echo
-"$PYTHON" "$ROOT/start_dev.py" --target "$EUREKA_TARGET" --renderer "$EUREKA_RENDERER"
+if [ "$ALLOW_NO_PROVIDER" = "1" ]; then
+  echo "       诊断模式：--allow-no-provider（仅 UI，模型不可用）。"
+  "$PYTHON" "$ROOT/start_dev.py" --target "$EUREKA_TARGET" --renderer "$EUREKA_RENDERER" --allow-no-provider
+else
+  "$PYTHON" "$ROOT/start_dev.py" --target "$EUREKA_TARGET" --renderer "$EUREKA_RENDERER"
+fi
 RC=$?
 
 if [ "$RC" -ne 0 ]; then
@@ -345,7 +357,12 @@ if [ "$RC" -ne 0 ]; then
     case "$ans" in
       r|R)
         echo "正在精确清理本实例后重启（不会杀共享核）..."
-        if "$PYTHON" "$ROOT/start_dev.py" --replace; then
+        if [ "$ALLOW_NO_PROVIDER" = "1" ]; then
+          "$PYTHON" "$ROOT/start_dev.py" --replace --allow-no-provider
+        else
+          "$PYTHON" "$ROOT/start_dev.py" --replace
+        fi
+        if [ $? -eq 0 ]; then
           echo
           echo "重启成功。"
           pause_any
@@ -358,7 +375,7 @@ if [ "$RC" -ne 0 ]; then
         exit 0
         ;;
       c|C)
-        exit 0
+        exit 1
         ;;
     esac
   done

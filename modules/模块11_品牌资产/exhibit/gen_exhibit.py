@@ -59,7 +59,6 @@ BOLD = _first_existing([
     r"C:\Windows\Fonts\msyhbd.ttc",
     "/System/Library/Fonts/STHeiti Medium.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
 ], kind="中文粗体字体")
 REG = _first_existing([
     r"C:\Windows\Fonts\msyh.ttc",

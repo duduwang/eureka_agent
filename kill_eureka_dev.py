@@ -307,10 +307,12 @@ def port_owners(ports):
                     continue
                 if port in ports:
                     owners.setdefault(int(conn.pid), set()).add(port)
-            if owners:
+            covered = {p for ps in owners.values() for p in ps}
+            if ports and covered >= set(ports):
                 return owners
         except Exception:
             pass
+        # psutil 缺席/权限受限/只枚举到部分端口 → 并入 lsof 结果补齐
         cp = _run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"], timeout=20)
         cur_pid = None
         for line in (cp.stdout or "").splitlines() if cp else []:
@@ -559,11 +561,20 @@ def _kill_pid_posix(pid):
         res["fallback"] = "skip_self"
         res["success"] = False
         return res
+    # 幂等：候选来自快照；父进程被终止后 Electron helper 等子进程可能已随之退出，
+    # 此时“目标已不存在”属成功（已干净），不是杀失败。
+    if not _pid_alive(pid):
+        res["fallback"] = "already_gone"
+        res["success"] = True
+        return res
+    sent = []
     try:
         os.kill(pid, _signal.SIGTERM)
+        sent.append("SIGTERM")
         res["fallback"] = "SIGTERM"
     except ProcessLookupError:
-        res["success"] = False
+        res["fallback"] = "already_gone"
+        res["success"] = True
         return res
     except OSError as exc:
         res["taskkill_stderr"] = f"SIGTERM failed: {type(exc).__name__}: {exc}"[:300]
@@ -576,11 +587,12 @@ def _kill_pid_posix(pid):
     if _pid_alive(pid):
         try:
             os.kill(pid, _signal.SIGKILL)
-            res["fallback"] = "SIGTERM+SIGKILL"
+            sent.append("SIGKILL")
         except ProcessLookupError:
             pass
         except OSError as exc:
             res["taskkill_stderr"] = (res["taskkill_stderr"] + f" SIGKILL failed: {type(exc).__name__}").strip()[:300]
+        res["fallback"] = "+".join(sent) if sent else None
         deadline = time.time() + 1.0
         while time.time() < deadline:
             if not _pid_alive(pid):

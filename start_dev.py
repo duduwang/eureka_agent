@@ -2346,20 +2346,24 @@ def check_provider_preflight(args):
 
     返回 dict：{status, provider, error, reason}
       - `present`：凭据可用；
-      - `absent_by_opt_in`：凭据缺失但显式 `--allow-no-provider`（仅 UI 诊断）；
+      - `absent_by_opt_in`：显式 `--allow-no-provider`（仅 UI 诊断；**跳过配置读取与校验**）；
       - `failed` + `reason=provider_absent`：默认 / `--require-provider`（不 spawn）；
       - `failed` + `reason=provider_config_invalid`：malformed / 条目缺失 / baseURL 非法（fail-loud）。
 
     纪律：错误消息只含字段名与原因，**绝不含 key 明文**。
     """
-    allow_no_provider = bool(getattr(args, 'allow_no_provider', False))
+    if bool(getattr(args, 'allow_no_provider', False)):
+        # 显式 --allow-no-provider：完全跳过 provider 配置检查（不读文件、不校验 schema/key）。
+        return {
+            'status': 'absent_by_opt_in',
+            'provider': None,
+            'error': 'provider 预检已跳过（--allow-no-provider；未读取配置）',
+            'reason': None,
+        }
     try:
         provider = read_provider_config()
         return {'status': 'present', 'provider': provider, 'error': None, 'reason': None}
     except ProviderCredentialAbsent as exc:
-        if allow_no_provider:
-            return {'status': 'absent_by_opt_in', 'provider': None,
-                    'error': str(exc), 'reason': None}
         return {'status': 'failed', 'provider': None,
                 'error': str(exc), 'reason': 'provider_absent'}
     except ProviderConfigError as exc:
@@ -2679,15 +2683,33 @@ def _arg_after(cmdline, flag):
 
 
 def _process_cmdline(pid):
-    """owner pid 的命令行（psutil；不可判定 → None，绝不伪造）。"""
+    """owner pid 的命令行（psutil；POSIX 无 psutil → `ps` 回退；不可判定 → None，绝不伪造）。"""
     try:
         import psutil
         parts = psutil.Process(int(pid)).cmdline()
-    except Exception:  # noqa: BLE001 —— psutil 缺席 / 进程已退 / 权限不足
+        if parts:
+            return [str(p) for p in parts]
         return None
-    if not parts:
-        return None
-    return [str(p) for p in parts]
+    except Exception:  # noqa: BLE001 —— psutil 缺席 / 进程已退 / 权限不足 → POSIX 走 ps
+        pass
+    if os.name != 'nt':
+        try:
+            out = subprocess.run(
+                ['ps', '-p', str(int(pid)), '-ww', '-o', 'command='],
+                capture_output=True, text=True,
+                encoding='utf-8', errors='replace', timeout=5).stdout
+        except Exception:  # noqa: BLE001 —— ps 不可用 → 不可判定
+            return None
+        line = out.strip()
+        if not line:
+            return None
+        try:
+            import shlex
+            parts = shlex.split(line)
+        except Exception:  # noqa: BLE001 —— 引号不闭合等 → 退化为按空白切分
+            parts = line.split()
+        return [str(p) for p in parts] if parts else None
+    return None
 
 
 # f43 R1/R3（2026-12-02）：PID 复用保护——state.pid 仅当可核验为本实例进程链才视为存活。
@@ -4445,15 +4467,31 @@ def _child_tree_pids(child_pid):
 
 
 def _listen_owner_pid(port):
-    """监听端口的 owner PID（psutil；不 spawn netstat——热路径零子进程纪律）。"""
+    """监听端口的 owner PID（psutil；POSIX 无 psutil → `lsof` 回退；不可判定 → None）。
+
+    不 spawn netstat——热路径零子进程纪律；`lsof` 仅在 POSIX 且 psutil 不可用时启用。
+    """
     try:
         import psutil
         for conn in psutil.net_connections(kind='inet'):
             if conn.status == psutil.CONN_LISTEN and conn.laddr \
                     and int(getattr(conn.laddr, 'port', 0)) == int(port):
                 return int(conn.pid) if conn.pid else None
-    except Exception:  # noqa: BLE001
         return None
+    except Exception:  # noqa: BLE001 —— psutil 缺席/权限不足 → POSIX 走 lsof
+        pass
+    if os.name != 'nt':
+        try:
+            out = subprocess.run(
+                ['lsof', '-nP', f'-iTCP:{int(port)}', '-sTCP:LISTEN', '-t'],
+                capture_output=True, text=True,
+                encoding='utf-8', errors='replace', timeout=10).stdout
+            for line in out.splitlines():
+                line = line.strip()
+                if line.isdigit():
+                    return int(line)
+        except Exception:  # noqa: BLE001
+            pass
     return None
 
 
@@ -5410,14 +5448,9 @@ def _stop_instance(tag, state, exclude_pids=None):
                     log(f'清理：终止 PID {target} 失败：{exc}', 'WARN')
         else:
             _terminate_pid_tree(pid, label)
-    # 等待端口释放（有界 10s，与 Electron 退出 runner 15s 超时对齐）；
-    # 被终止 PID 已全部消失即提前结束，避免被未释放端口拖满等待。
-    watched = sorted({int(p) for _, p in pids if p is not None})
-    deadline = time.time() + 10.0
+    deadline = time.time() + 30.0
     while time.time() < deadline:
         if not any(port_listening(p) for p in ports):
-            break
-        if watched and not any(_pid_alive(p) for p in watched):
             break
         time.sleep(0.5)
     released = not any(port_listening(p) for p in ports)
@@ -5652,7 +5685,7 @@ def build_arg_parser():
                         help='provider 凭据缺失/为空时 fail-loud（默认已 fail-closed；'
                              '本参数保留兼容，与默认等价；与 --allow-no-provider 冲突）')
     parser.add_argument('--allow-no-provider', action='store_true',
-                        help='显式允许 provider 凭据缺失/为空（默认关；仅 UI 诊断；'
+                        help='显式跳过 provider 配置检查（默认关；仅 UI 诊断；不读配置/不校验；'
                              '状态 provider.status=absent_by_opt_in 且可见；'
                              '未注入/未继承 key；与 --require-provider 冲突）')
     parser.add_argument('--kernel-backend', choices=list(KERNEL_BACKENDS), default=None,
